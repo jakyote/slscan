@@ -1,0 +1,206 @@
+#!/bin/bash
+#slscan-split: stitch together offset 2400dpi scans to cleanly remove scanner seams
+
+#PLAN:
+# - seamless-scan (`slscan`? `seamless`?)
+# -- slscan-split   -splits scans along preconfigured seamlines, optionally crops scanner/lid/backing overscan (requires calibration)
+# -- slscan-stitch  -generates hugin scripts to stitch together strips and parts, normalizes image widths to prevent HFOV distortion
+# -- slscan-assist  -interactive or scripted scanning tool to generate and run project scripts during or after scanning
+#
+# -- pto-cpcut    -removes control points between images that should not be connected according to user configuration
+# -- pto-parse?   -parses pto files 
+
+#declare cutpairdist
+#declare -a cutgroups
+#declare -A cutpairs
+#declare -a cutpoints
+#
+#
+#buildpairlist() {
+#  #definitely a better way to do this, but it should work for now
+#  IFS=$'\n'
+#  local badgroup=($(sort -u <<<"$*"))
+#  unset IFS
+#  local nxtgroup=(${badgroup[@]})
+#  local c=1
+#  for i in "${badgroup[@]}"; do
+#    nxtgroup[$c]="" && ((c++))
+#    cutpairlist[n$i]+=" ${nxtgroup[@]}"
+#  done
+#}
+
+
+set -o errexit
+#argv0=split
+XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-$HOME/.config}
+XDG_DATA_HOME=${XDG_DATA_HOME:-$HOME/.local/share}
+
+
+usage() {
+    printf 'slscan: stitch together offset 2400dpi scans to cleanly remove scanner seams\n\n'
+    printf 'usage: %s [<options>] -s <seam1,seam2,...> <img1 img2 ...>\n' "$argv0"
+    printf '   or: %s [<options>] -s "<seam1 seam2 ...>" <img1 img2 ...>\n' "$argv0"
+    printf '   or: %s [<options>] -S <seamsfile> <img1 img2 ...>\n\n' "$argv0"
+    printf ' [Options]\n\n'
+    #printf '                                                                                '
+    printf '  -s|--seams         list of seam offsets to split images at, \n'
+    printf '                       must end with the full width of the image\n'
+    printf '  -S|--seamsfile     import seams from the provided file, \n'
+    printf '                       must end with the full width of the image\n'
+    printf '  -i|--imgdir        directory containing offset images to split, \n'
+    printf '                       defaults to $PWD if not set\n'
+    printf '  -o|--outdir        directory to output split images, \n'
+    printf '                       defaults to --imgdir if not set\n'
+    printf '  --ptodir           directory to output pto project file, \n'
+    printf '                       defaults to --outdir if not set\n'
+    printf '  -f|--ptofile       name of the pto project file, \n'
+    printf '                       defaults to the name of <img1> if not set\n'
+    printf '  -p|--pad           pad strips with transparent background to match widest, \n'
+    printf '                       default behaviour\n'
+    printf '  -n|--no-pad        dont add any padding\n'
+    printf '  -q|--quiet         silent informative output\n'
+    printf '  --dryrun           dont actually do anything\n\n'
+    exit
+}
+
+
+#seams=(
+#1417
+#3145
+#4873
+#6601
+#8328
+#10056
+#11784
+#13512
+#15240
+#16968
+#18696
+#20424
+#22152
+#23880
+#25608
+#27336
+#28751
+#)
+
+images=()
+seams=()
+padwidth=1
+unset QUIET DRYRUN imgdir outdir ptodir ptofile
+
+
+args_csv() {
+    # shellcheck disable=SC2155
+    local str=$(printf '%s,' "$@")
+    printf '%s' "${str%,}"
+}
+
+opt_short='hs:S:pni:o:f:q'
+opt_long=('help' 'seams:' 'seamsfile:' 'pad' 'no-pad' 'imgdir:' 'outdir:' 'ptodir:' 'ptofile:' 'quiet' 'dryrun')
+opt_hidden=('dump-options')
+
+if opts=$(getopt -o "$opt_short" -l "$(args_csv "${opt_long[@]}" "${opt_hidden[@]}")" -n "$argv0" -- "$@"); then
+    eval set -- "$opts"
+else
+    usage
+fi
+
+while true; do
+    case "$1" in
+#        -g|--group)
+#            shift; IFS=',' cutgroups+=($(echo "$1")); unset IFS ;;
+        -h|--help)
+            usage ;;
+        -s|--seams)
+            shift; IFS=',' seams=($(echo "$1")); unset IFS ;;
+        -S|--seamsfile)
+            shift; seams=($(cat "$1")) ;;
+        -i|--imgdir)
+            shift; imgdir="$1" ;;
+        -o|--outdir)
+            shift; outdir="$1" ;;
+        --ptodir)
+            shift; ptodir="$1" ;;
+        -f|--ptofile)
+            shift; ptofile="$1" ;;
+        -p|--pad)
+            padwidth=1 ;;
+        -n|--no-pad)
+            unset padwidth ;;
+        -q|--quiet)
+            QUIET=1 ;;
+        --dryrun)
+            DRYRUN=1 ;;
+        --dump-options)
+            printf -- '--%s\n' "${opt_long[@]}" "${opt_hidden[@]}"
+            printf -- '%s' "${opt_short}" | sed 's/.:\?/-&\n/g'
+            exit ;;
+        --) shift; break ;;
+    esac
+    shift
+done
+
+images=("$@")
+
+if (( ! ${#images[@]} )); then
+    printf >&2 '%s: no images provided!\n\n' "$argv0"
+	usage
+    exit
+fi 
+
+if (( ! ${#seams[@]} )); then
+    #todo: check for seamsfiles in share folders
+    printf >&2 '%s: seams list is required\n\n' "$argv0"
+	usage
+    exit
+fi 
+
+imgdir="${imgdir:-$PWD}"
+outdir="${outdir:-$imgdir}"
+ptodir="${ptodir:-$outdir}"
+img1="${images[0]##*/}"
+ptofile="${ptofile:-${img1%.*}.pto}"
+
+(( ! QUIET )) && \
+  printf '\n Source directory: %s\n' "${imgdir}" && \
+  printf ' Output directory: %s\n' "${outdir}" && \
+  printf ' Project file output: %s\n\n' "${outdir}"
+
+
+(( ! QUIET )) && printf '\n Slicing images...\n\n'
+
+imagestrips=()
+stripwidths=()
+fullwidth=0
+
+for (( s=0; s<${#seams[@]}; s++ )); do
+  [[ $s -eq 0 ]] && priorseam=0 || priorseam=${seams[$(($s-1))]}
+  width=$((${seams[$s]} - ${priorseam}))
+  (( ! QUIET )) && printf ' -> cropping strip %s from x%s to x%s, %spx wide\n' "$(($s+1))" "${priorseam}" "${seams[$s]}" "$width"
+  [[ $width -gt $fullwidth ]] && fullwidth=$width
+  for (( i=0; i<${#images[@]}; i++ )); do
+    imginfile="${imgdir}/${images[$i]}"
+	imgoutfile="${outdir}/slice$(($s+1))-${images[$i]}"
+	#height=
+    (( ! QUIET )) && printf ' --> %s -> %s\n' "${imginfile##*/}" "${imgoutfile##*/}"
+    (( ! DRYRUN )) && magick "${imginfile}" -crop ${width}x0+${priorseam}+0 +repage "${imgoutfile}"
+	imagestrips+=("${imgoutfile}")
+	stripwidths+=($width)
+	#stripheights+=($height)
+  done
+done
+
+(( padwidth )) && (( ! QUIET )) && printf '\n Padding images...\n\n'
+
+(( padwidth )) && for (( n=0; n<${#imagestrips[@]}; n++ )); do
+  (( ! QUIET )) && printf ' -> checking width of %s: %spx\n' "${imagestrips[$n]##*/}" "${stripwidths[$n]}"
+  if [[ ${stripwidths[$n]} -lt $fullwidth ]]; then
+    (( ! QUIET )) && printf ' --> padding width to %s\n' "$fullwidth"
+    (( ! DRYRUN )) && magick "${imagestrips[$n]}" -background transparent -splice $(( $fullwidth - ${stripwidths[$n]} ))x0 "${imagestrips[$n]}"
+  fi
+done
+
+(( ! QUIET )) && printf '\n\n'
+
+(( ! DRYRUN )) && pto_gen -p=0 -f=1 -o "${ptodir}/${ptofile}" "${imagestrips[@]}"

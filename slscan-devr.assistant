@@ -1,0 +1,83 @@
+[General]
+Description=slscan (rvde)
+Help=Assistant for scanned images
+StepCount=13
+
+[Step0]
+Description=Setting initial values
+Condition=not connected
+Program=pano_modify
+Arguments=--projection=0 --fov=20x20 --output=%project% %project%
+
+[Step1]
+Description=Searching control points
+Condition=not connected
+Program=cpfind
+Arguments=--linearmatch --fullscale --sieve1width=8 --sieve1height=20 --sieve1size=200 --minmatches=20 --sieve2width=4 --sieve2height=10 --sieve2size=3 -o %project% %project%
+
+[Step2]
+Description=Check result
+Condition=not connected
+Program=checkpto
+Arguments=%project%
+
+[Step3]
+Description=Cleaning pairwise control points
+Condition=not connected
+Program=cpclean
+Arguments=-p --output=%project% %project%
+
+#[Step5]
+#Description=Searching line cp
+#Condition=no line cp
+#Program=linefind
+#Arguments=--output=%project% %project%
+
+[Step4]
+Description=Reset initial positions
+Condition=not connected
+Program=pto_var
+Arguments=--set=y=0,p=0,r=0,d=0,e=0,TrX=0,TrY=0,TrZ=0 --output=%project% %project%
+
+[Step5]
+Description=Setting optimizer variables (d,e)
+Condition=not connected
+Program=pto_var
+Arguments= --unlink d0,e0 --opt d,e,!d0,!e0 --output=%project% %project%
+
+[Step6]
+Description=Optimizing planar geometry
+Condition=not connected
+Program=autooptimiser
+Arguments=-n --output=%project% %project%
+
+[Step7]
+Description=adjusting canvas and fov
+Condition=not connected
+Program=pano_modify
+Arguments=--fov=AUTO --canvas=AUTO --output=%project% %project%
+
+[Step8]
+Description=Cleaning more control points
+Program=cpclean
+Arguments=-s --output=%project% %project%
+
+[Step9]
+Description=Check result
+Program=checkpto
+Arguments=%project%
+
+[Step10]
+Description=Setting optimizer variables (d,e,v,r)
+Program=pto_var
+Arguments= --unlink d0,e0,v0,r0 --opt d,e,v,r,!d0,!e0,!v0,!r0 --output=%project% %project%
+
+[Step11]
+Description=Re-optimizing full geometry
+Program=autooptimiser
+Arguments=-n --output=%project% %project%
+
+[Step12]
+Description=Searching for best crop
+Program=pano_modify
+Arguments=--fov=AUTO --canvas=AUTO --crop=AUTOOUTSIDE --output=%project% %project%
